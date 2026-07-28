@@ -115,24 +115,46 @@ class DobotController:
 
             candidates = list_candidate_ports()
             if not candidates:
-                log.warning("Tidak ada serial port terdeteksi sama sekali.")
+                log.warning("Tidak ada serial port terdeteksi sama sekali. "
+                            "Pastikan kabel USB Dobot terpasang.")
                 return False
 
-            for port in candidates:
-                try:
-                    log.info("Mencoba menghubungkan ke Dobot di %s ...", port)
-                    device = Dobot(port=port)
-                    device.speed(DEFAULT_VELOCITY, DEFAULT_ACCELERATION)
-                    self.device = device
-                    self.port = port
-                    self.connected = True
-                    log.info("Dobot terhubung di port: %s", port)
-                    return True
-                except Exception as exc:
-                    log.debug("Gagal di %s: %s", port, exc)
-                    continue
+            log.info("Port yang terdeteksi: %s", candidates)
 
-            log.warning("Dobot tidak ditemukan di port manapun (%d port dicoba).", len(candidates))
+            for port in candidates:
+                # Coba tiap port sampai 2x dengan jeda singkat. Ini penting karena
+                # kadang percobaan pertama gagal handshake hanya karena device baru
+                # saja di-plug dan belum 'settle' -- bukan berarti port itu salah.
+                for attempt in range(1, 3):
+                    device = None
+                    try:
+                        log.info("Mencoba menghubungkan ke Dobot di %s (percobaan %d)...", port, attempt)
+                        device = Dobot(port=port)
+                        device.speed(DEFAULT_VELOCITY, DEFAULT_ACCELERATION)
+                        self.device = device
+                        self.port = port
+                        self.connected = True
+                        log.info("Dobot terhubung di port: %s", port)
+                        return True
+                    except Exception as exc:
+                        log.warning("Gagal konek ke %s (percobaan %d): [%s] %r",
+                                    port, attempt, type(exc).__name__, str(exc))
+                        # PENTING: tutup handle yang mungkin sudah terbuka separuh,
+                        # supaya port tidak 'terkunci' dan bisa dicoba lagi / dipakai
+                        # port scan berikutnya. Tanpa ini, satu kegagalan bisa bikin
+                        # semua percobaan setelahnya ikut gagal walau portnya benar.
+                        if device is not None:
+                            try:
+                                device.close()
+                            except Exception:
+                                try:
+                                    device._ser.close()  # fallback kalau .close() gak ada
+                                except Exception:
+                                    pass
+                        time.sleep(0.8)
+
+            log.warning("Dobot tidak ditemukan/gagal dikonek di %d port yang dicoba: %s",
+                        len(candidates), candidates)
             return False
 
     def disconnect(self):
@@ -410,7 +432,8 @@ def main():
 
             cv2.imshow(window_name, image)
 
-            if cv2.waitKey(1) & 0xFF == ord('q'):
+            key = cv2.waitKey(1) & 0xFF
+            if key == ord('q') or key == 27:  # 27 = kode tombol Esc
                 break
     finally:
         stop_event.set()
